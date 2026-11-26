@@ -1,57 +1,67 @@
-/* Charts for HomeLedger: hand-rolled SVG, no library.
-   A donut for spending by category and paired income/spending bars. */
+// charts.js — hand-rolled SVG charts, no libraries.
+// The dashboard uses two of them: a donut of spending by category and a
+// bar chart of spending across the three months.
 
-import { moneyShort } from './format.js';
+import { moneyWhole, percent } from "./format.js";
 
-export function donutChart(slices, size = 200) {
-  const total = slices.reduce((s, x) => s + x.amount, 0);
-  const cx = size / 2;
-  const cy = size / 2;
-  const r = size / 2 - 14;
-  const inner = r - 30;
-  if (total <= 0) {
-    return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="No spending this month"><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#ece7d8" stroke-width="30"/><text x="${cx}" y="${cy}" text-anchor="middle" fill="#6b7a72" font-size="14">No spending yet</text></svg>`;
+// Build a donut chart from [{category, amount, color}].
+// Returns an SVG string, 220x220, with a hole in the middle for a label.
+export function donutChart(parts, total) {
+  const size = 220;
+  const center = size / 2;
+  const radius = 84;
+  const hole = 58;
+  const circumference = 2 * Math.PI * radius;
+  let offset = 0;
+  let rings = "";
+  for (const part of parts) {
+    const share = total > 0 ? part.amount / total : 0;
+    if (share <= 0) continue;
+    const length = share * circumference;
+    // A tiny gap between slices so they read as separate pieces.
+    const gap = Math.min(2, length / 4);
+    rings += `<circle cx="${center}" cy="${center}" r="${radius}" fill="none" stroke="${part.color}" stroke-width="26" stroke-dasharray="${Math.max(0, length - gap)} ${circumference - Math.max(0, length - gap)}" stroke-dashoffset="${-offset}" />`;
+    offset += length;
   }
-  let angle = -Math.PI / 2;
-  const paths = slices.map((s) => {
-    const frac = s.amount / total;
-    const a0 = angle;
-    const a1 = angle + frac * Math.PI * 2;
-    angle = a1;
-    const large = frac > 0.5 ? 1 : 0;
-    const x0 = cx + r * Math.cos(a0);
-    const y0 = cy + r * Math.sin(a0);
-    const x1 = cx + r * Math.cos(a1);
-    const y1 = cy + r * Math.sin(a1);
-    const xi1 = cx + inner * Math.cos(a1);
-    const yi1 = cy + inner * Math.sin(a1);
-    const xi0 = cx + inner * Math.cos(a0);
-    const yi0 = cy + inner * Math.sin(a0);
-    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} L ${xi1.toFixed(1)} ${yi1.toFixed(1)} A ${inner} ${inner} 0 ${large} 0 ${xi0.toFixed(1)} ${yi0.toFixed(1)} Z" fill="${s.color}"><title>${s.category}: ${moneyShort(s.amount)}</title></path>`;
-  });
-  const pct = Math.round((slices[0].amount / total) * 100);
-  return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="Spending by category donut chart">
-    ${paths.join('')}
-    <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="22" font-weight="800" fill="#143f31">${moneyShort(total)}</text>
-    <text x="${cx}" y="${cy + 18}" text-anchor="middle" font-size="12" fill="#6b7a72">spent</text>
-  </svg>`;
+  // The hole, drawn as a white disc so the middle stays clean.
+  const holeDisc = `<circle cx="${center}" cy="${center}" r="${hole}" fill="#fffdf7" />`;
+  const label = total > 0
+    ? `<text x="${center}" y="${center - 6}" text-anchor="middle" class="donut-total">${moneyWhole(total)}</text><text x="${center}" y="${center + 18}" text-anchor="middle" class="donut-caption">spent</text>`
+    : `<text x="${center}" y="${center}" text-anchor="middle" class="donut-caption">no spending</text>`;
+  return `<svg viewBox="0 0 ${size} ${size}" class="donut" role="img" aria-label="Donut chart of spending by category">${rings}${holeDisc}${label}</svg>`;
 }
 
-export function monthBars(months) {
-  const max = Math.max(1, ...months.flatMap((m) => [m.income, m.spending]));
-  const cols = months
-    .map((m) => {
-      const inH = Math.max(3, Math.round((m.income / max) * 120));
-      const outH = Math.max(3, Math.round((m.spending / max) * 120));
-      return `<div class="bar-col">
-        <div class="pair">
-          <i class="in" style="height:${inH}px" title="Income ${moneyShort(m.income)}"></i>
-          <i class="out" style="height:${outH}px" title="Spending ${moneyShort(m.spending)}"></i>
-        </div>
-        <span class="m-label">${m.label}</span>
-      </div>`;
-    })
-    .join('');
-  return `<div class="bars">${cols}</div>
-    <div class="chart-key"><span><i style="background:#1d5c46"></i>Income</span><span><i style="background:#e8a33d"></i>Spending</span></div>`;
+// Legend rows to sit beside the donut: a colour dot, the category name,
+// the amount and its share of the month's spending.
+export function donutLegend(parts, total) {
+  return parts
+    .map(
+      (part) => `<li><span class="dot" style="background:${part.color}"></span><span class="legend-name">${part.category}</span><span class="legend-amount">${moneyWhole(part.amount)}</span><span class="legend-share">${total > 0 ? percent(part.amount / total) : "0%"}</span></li>`,
+    )
+    .join("");
+}
+
+// Build a bar chart from [{month, spending}] — one bar per month.
+// Returns an SVG string, 460x200, with a label under each bar.
+export function barsChart(rows) {
+  const width = 460;
+  const height = 200;
+  const top = 18;
+  const bottom = 30;
+  const max = Math.max(...rows.map((r) => r.spending), 1);
+  const slot = width / rows.length;
+  const barWidth = Math.min(72, slot * 0.55);
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  let bars = "";
+  rows.forEach((row, i) => {
+    const barHeight = ((height - top - bottom) * row.spending) / max;
+    const x = slot * i + (slot - barWidth) / 2;
+    const y = height - bottom - barHeight;
+    const [, month] = row.month.split("-").map(Number);
+    const isTop = row.spending === max;
+    bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth}" height="${barHeight.toFixed(1)}" rx="6" fill="${isTop ? "#1d4d3b" : "#7fb08a"}" />`;
+    bars += `<text x="${(x + barWidth / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" class="bar-value">${moneyWhole(row.spending)}</text>`;
+    bars += `<text x="${(x + barWidth / 2).toFixed(1)}" y="${height - 10}" text-anchor="middle" class="bar-label">${names[month - 1]}</text>`;
+  });
+  return `<svg viewBox="0 0 ${width} ${height}" class="bars" role="img" aria-label="Bar chart of spending by month">${bars}</svg>`;
 }

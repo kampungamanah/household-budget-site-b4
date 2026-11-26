@@ -1,55 +1,58 @@
-/* Money and date formatting helpers for HomeLedger. */
+// format.js — small formatting helpers for money, percents and dates.
+// HomeLedger shows every amount in US dollars with two decimals.
 
-export const money = (n) =>
-  '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
 
-export const moneySigned = (n) => (n < 0 ? '−' : '') + money(n);
+const dollarsWhole = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+});
 
-export const moneyShort = (n) =>
-  '$' + Math.round(Math.abs(n)).toLocaleString('en-US');
-
-export function monthLabel(ym) {
-  const [y, m] = ym.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+// Format an amount as money, e.g. 1234.5 -> "$1,234.50".
+export function money(amount) {
+  return dollars.format(amount);
 }
 
-export function monthShort(ym) {
-  const [y, m] = ym.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short' });
+// Format an amount with no cents, e.g. 1234.5 -> "$1,235".
+export function moneyWhole(amount) {
+  return dollarsWhole.format(amount);
 }
 
-export function dateLabel(iso) {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+// Format a ratio (0.42) as a percent string ("42%").
+export function percent(ratio) {
+  return `${Math.round(ratio * 100)}%`;
 }
 
-export function monthOf(iso) {
-  return iso.slice(0, 7);
+// Format a ratio with one decimal, e.g. 0.426 -> "42.6%".
+export function percentOne(ratio) {
+  return `${(ratio * 100).toFixed(1)}%`;
 }
 
-export function previousMonths(ym, count) {
-  const [y, m] = ym.split('-').map(Number);
-  const out = [];
-  for (let i = count - 1; i >= 0; i--) {
-    const d = new Date(y, m - 1 - i, 1);
-    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
-  }
-  return out;
+// Turn "2026-11-07" into "Nov 7".
+export function shortDate(isoDate) {
+  const [, month, day] = isoDate.split("-").map(Number);
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${names[month - 1]} ${day}`;
 }
 
-export function todayIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// Turn "2026-11" into "November 2026".
+export function monthLabel(monthKey) {
+  const [year, month] = monthKey.split("-").map(Number);
+  const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  return `${names[month - 1]} ${year}`;
 }
 
-export function currentMonth() {
-  return todayIso().slice(0, 7);
-}
-
-export function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+// Escape text that is rendered into the page, so a description can never
+// break the markup.
+export function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }

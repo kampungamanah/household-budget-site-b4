@@ -1,38 +1,29 @@
-// HomeLedger entrypoint (Node 22, standard library only).
-// The site is plain static files in app/ beside this file: index.html plus
-// its own JavaScript and CSS, no build step, nothing fetched from the network.
-// This program hands the entry in: it copies app/ and screenshots/ into the
-// output directory and writes /output/dossier.json with the vendored make.fun
-// dossier library. vendor/makefun-frontend.ts must stay exactly as shipped in
-// the kit: the scorer rebuilds the dossier with its own copy and compares.
-// The output is deterministic: same input files, same dossier bytes, so the
-// grader's two runs agree.
+// main.ts — HomeLedger's hand-in program.
+// Copies app/ and screenshots/ into the output directory and writes
+// /output/dossier.json with buildDossier from vendor/makefun-frontend.ts.
+// Node 22 standard library only; no network, no installs.
 //
-// Run locally with:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 // Outside the grader, MAKEFUN_OUTPUT_DIR stands in for /output.
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-frontend.ts';
+import { buildDossier } from "./vendor/makefun-frontend.ts";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const root = dirname(fileURLToPath(import.meta.url));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'app'), join(out, 'app'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-}
+// Start from a clean output directory so a stale file can never leak in.
+rmSync(outDir, { recursive: true, force: true });
+mkdirSync(outDir, { recursive: true });
 
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, {
-    text_max_bytes: 163840,
-    screenshots: { max: 4, max_bytes: 262144 },
-    app_max_files: 993,
-    app_max_bytes: 16777216,
-  }),
-);
+// Hand in the site itself and its screenshots, exactly as they are.
+cpSync(join(root, "app"), join(outDir, "app"), { recursive: true });
+cpSync(join(root, "screenshots"), join(outDir, "screenshots"), { recursive: true });
+
+// The dossier is built from the repository's own files, capped at 160 KiB
+// of text, and written as the exact bytes buildDossier returns.
+// Keeping the bytes untouched matters: the gate rebuilds the dossier
+// itself and compares the two byte for byte.
+const dossier = await buildDossier(root, { text_max_bytes: 163840 });
+writeFileSync(join(outDir, "dossier.json"), dossier);

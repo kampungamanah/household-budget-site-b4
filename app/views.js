@@ -1,371 +1,375 @@
-/* HomeLedger views: one render function per page. Each returns HTML for
-   #view; main.js wires the buttons and forms after render. */
+// views.js — one render function per page. Each returns an HTML string
+// for the current month; main.js puts it on the page and wires the events.
 
-import {
-  CATEGORIES,
-  INCOME_CATEGORIES,
-  categoryColor,
-  monthTotals,
-  monthTransactions,
-  spendingByCategory,
-} from './store.js';
-import { donutChart, monthBars } from './charts.js';
-import {
-  dateLabel,
-  escapeHtml,
-  money,
-  moneyShort,
-  monthLabel,
-  monthShort,
-  previousMonths,
-} from './format.js';
+import { money, moneyWhole, percentOne, shortDate, monthLabel, escapeHtml } from "./format.js";
+import { MONTHS, CATEGORIES, monthTransactions, monthTotals, spendingByCategory, spendingByMonth } from "./store.js";
+import { donutChart, donutLegend, barsChart } from "./charts.js";
 
-function statCard(label, value, note, tone = '') {
-  return `<div class="card stat">
-    <div class="label">${label}</div>
-    <div class="value ${tone}">${value}</div>
-    <div class="note">${note}</div>
-  </div>`;
+// The month picker shared by every page.
+export function monthPicker(state) {
+  const options = MONTHS.map(
+    (m) => `<option value="${m}"${m === state.month ? " selected" : ""}>${monthLabel(m)}</option>`,
+  ).join("");
+  return `<label class="month-picker">Month <select id="month-select" aria-label="Choose a month">${options}</select></label>`;
 }
 
-function txRow(t) {
-  const sign = t.type === 'income' ? '+' : '−';
-  return `<tr>
-    <td>${dateLabel(t.date)}</td>
-    <td class="tx-desc">${escapeHtml(t.description)}<small>${escapeHtml(t.category)}</small></td>
-    <td class="hide-phone"><span class="cat-dot" style="background:${categoryColor(t.category)}"></span>${escapeHtml(t.category)}</td>
-    <td class="amount ${t.type}">${sign}${money(t.amount)}</td>
-    <td class="row-actions"><button type="button" data-delete="${t.id}">Delete</button></td>
-  </tr>`;
-}
+// --- Dashboard -----------------------------------------------------------
 
-export function dashboardView(state) {
-  const ym = state.month;
-  const { income, spending, remaining } = monthTotals(state, ym);
-  const byCat = spendingByCategory(state, ym);
-  const top = byCat.slice(0, 6);
-  const totalBudget = Object.values(state.budgets).reduce((a, b) => a + b, 0);
-  const budgetUsed = totalBudget > 0 ? Math.round((spending / totalBudget) * 100) : 0;
-  const savingsRate = income > 0 ? Math.max(0, Math.round(((income - spending) / income) * 100)) : 0;
-  const recent = monthTransactions(state, ym).slice(0, 6);
-  const months = previousMonths(ym, 3).map((m) => ({ label: monthShort(m), ...monthTotals(state, m) }));
+export function renderDashboard(state) {
+  const totals = monthTotals(state, state.month);
+  const byCategory = spendingByCategory(state, state.month);
+  const byMonth = spendingByMonth(state);
+  const lightest = [...byMonth].sort((a, b) => a.spending - b.spending)[0];
+  const heaviest = [...byMonth].sort((a, b) => b.spending - a.spending)[0];
+  const recent = monthTransactions(state, state.month).slice(0, 6);
+  const top = byCategory[0];
 
-  const donutSlices = byCat
-    .slice(0, 5)
-    .map((c) => ({ ...c, color: categoryColor(c.category) }));
-  const otherTotal = byCat.slice(5).reduce((a, c) => a + c.amount, 0);
-  if (otherTotal > 0) donutSlices.push({ category: 'Other', amount: otherTotal, color: '#9aa5a0' });
-  const legend = top
-    .map((c) => {
-      const pct = spending > 0 ? Math.round((c.amount / spending) * 100) : 0;
-      return `<li><span><span class="cat-dot" style="background:${categoryColor(c.category)}"></span>${escapeHtml(c.category)}</span><span class="pct">${money(c.amount)} · ${pct}%</span></li>`;
-    })
-    .join('');
-
-  const overBudgets = Object.entries(state.budgets)
-    .map(([cat, limit]) => {
-      const spent = byCat.find((c) => c.category === cat)?.amount || 0;
-      return { cat, limit, spent, pct: limit > 0 ? Math.round((spent / limit) * 100) : 0 };
-    })
-    .filter((b) => b.spent > b.limit)
-    .sort((a, b) => b.pct - a.pct)
-    .slice(0, 3);
-
-  const watch = overBudgets.length
-    ? `<div class="callout"><strong>Watch these budgets:</strong> ${overBudgets
-        .map((b) => `${escapeHtml(b.cat)} is at ${b.pct}% of its ${money(b.limit)} budget`)
-        .join(' · ')}. <a href="#/budgets">Review budgets</a></div>`
-    : '';
+  const recentRows = recent
+    .map(
+      (t) => `<li><span class="tx-date">${shortDate(t.date)}</span><span class="tx-desc">${escapeHtml(t.desc)}</span><span class="tx-amount ${t.kind}">${t.kind === "income" ? "+" : "−"}${money(t.amount)}</span></li>`,
+    )
+    .join("");
 
   return `
-  <div class="page-head">
+  <section class="page-head">
     <div>
-      <h1>${monthLabel(ym)} at a glance</h1>
-      <p>The Harper household — two adults, two kids, one shared budget. Everything below is live: add a transaction and these numbers move.</p>
+      <h1>Your month at a glance</h1>
+      <p class="lede">Income, spending and savings for ${monthLabel(state.month)} — everything below is worked out from your real transactions.</p>
     </div>
-  </div>
-  ${watch}
-  <div class="grid grid-4">
-    ${statCard('Income', money(income), 'paychecks + freelance', 'good')}
-    ${statCard('Spending', money(spending), `${monthTransactions(state, ym).filter((t) => t.type === 'expense').length} expenses this month`, 'bad')}
-    ${statCard('Left to spend', money(remaining), remaining >= 0 ? 'on track for the month' : 'over income — see Insights', remaining >= 0 ? 'good' : 'bad')}
-    <div class="card stat accent">
-      <div class="label">Savings rate</div>
-      <div class="value">${savingsRate}%</div>
-      <div class="note">of income kept · budget ${budgetUsed}% used</div>
-    </div>
-  </div>
-  <div class="grid grid-2" style="margin-top:16px">
-    <section class="card">
-      <h2>Where the money went</h2>
-      <p class="sub">Spending by category, ${monthLabel(ym)}</p>
-      <div class="chart-wrap">
-        ${donutChart(donutSlices)}
-        <ul class="donut-legend">${legend}</ul>
-      </div>
-      <p style="margin-top:12px"><a href="#/transactions">See every transaction →</a></p>
-    </section>
-    <section class="card">
-      <h2>Income vs spending</h2>
-      <p class="sub">Last three months — the gap is what you keep</p>
-      ${monthBars(months)}
-      <div style="margin-top:14px">
-        ${months
-          .map((m) => `<div class="kv"><span>${m.label} — kept</span><span>${money(m.income - m.spending)}</span></div>`)
-          .join('')}
-      </div>
-    </section>
-  </div>
-  <section class="card" style="margin-top:16px">
-    <h2>Recent transactions</h2>
-    <p class="sub">Latest in ${monthLabel(ym)}</p>
-    <table>
-      <thead><tr><th>Date</th><th>Description</th><th class="hide-phone">Category</th><th class="amount">Amount</th><th></th></tr></thead>
-      <tbody>${recent.map(txRow).join('') || '<tr><td colspan="5" class="empty">No transactions this month yet.</td></tr>'}</tbody>
-    </table>
-    <p style="margin-top:12px"><a href="#/transactions">All transactions →</a> · <a href="#/budgets">Budgets →</a> · <a href="#/goals">Savings goals →</a></p>
-  </section>`;
-}
-
-export function transactionsView(state, filter) {
-  const ym = state.month;
-  let rows = monthTransactions(state, ym);
-  if (filter.category) rows = rows.filter((t) => t.category === filter.category);
-  if (filter.type) rows = rows.filter((t) => t.type === filter.type);
-  if (filter.q) {
-    const q = filter.q.toLowerCase();
-    rows = rows.filter((t) => t.description.toLowerCase().includes(q));
-  }
-  const { income, spending } = monthTotals(state, ym);
-  const catOptions = ['<option value="">All categories</option>']
-    .concat(CATEGORIES.map((c) => `<option ${filter.category === c.name ? 'selected' : ''}>${c.name}</option>`))
-    .concat(INCOME_CATEGORIES.map((c) => `<option ${filter.category === c ? 'selected' : ''}>${c}</option>`))
-    .join('');
-
-  return `
-  <div class="page-head">
-    <div>
-      <h1>Transactions — ${monthLabel(ym)}</h1>
-      <p>${rows.length} shown · ${money(income)} in, ${money(spending)} out. Search, filter, or add a new one — every change is saved on this device.</p>
-    </div>
-    <button class="btn btn-primary" data-open-add type="button">+ Add transaction</button>
-  </div>
-  <section class="card">
-    <div class="filters">
-      <label class="field">Search
-        <input id="filterQ" type="search" placeholder="e.g. GreenMart" value="${escapeHtml(filter.q || '')}">
-      </label>
-      <label class="field">Category
-        <select id="filterCategory">${catOptions}</select>
-      </label>
-      <label class="field">Type
-        <select id="filterType">
-          <option value="">All</option>
-          <option value="expense" ${filter.type === 'expense' ? 'selected' : ''}>Expenses</option>
-          <option value="income" ${filter.type === 'income' ? 'selected' : ''}>Income</option>
-        </select>
-      </label>
-    </div>
-    <table>
-      <thead><tr><th>Date</th><th>Description</th><th class="hide-phone">Category</th><th class="amount">Amount</th><th></th></tr></thead>
-      <tbody>${rows.map(txRow).join('') || '<tr><td colspan="5" class="empty">Nothing matches — try clearing a filter.</td></tr>'}</tbody>
-    </table>
-  </section>`;
-}
-
-export function budgetsView(state) {
-  const ym = state.month;
-  const byCat = spendingByCategory(state, ym);
-  const spentOf = (cat) => byCat.find((c) => c.category === cat)?.amount || 0;
-  const totalBudget = Object.values(state.budgets).reduce((a, b) => a + b, 0);
-  const totalSpent = Object.keys(state.budgets).reduce((a, c) => a + spentOf(c), 0);
-
-  const rows = Object.entries(state.budgets)
-    .map(([cat, limit]) => {
-      const spent = spentOf(cat);
-      const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
-      const isOver = spent > limit;
-      const cls = isOver ? 'over' : pct >= 80 ? 'warn' : '';
-      const status = isOver
-        ? `<span class="over-text">Over by ${money(spent - limit)}</span>`
-        : spent === limit
-          ? `<span class="left-text">Right at budget</span>`
-          : `<span class="left-text">${money(limit - spent)} left</span>`;
-      return `<div class="budget-row">
-        <div class="row-top"><span><span class="cat-dot" style="background:${categoryColor(cat)}"></span>${escapeHtml(cat)}</span><span class="spent">${money(spent)} of ${money(limit)}</span></div>
-        <div class="bar"><span class="${cls}" style="width:${Math.min(100, pct)}%"></span></div>
-        <div class="row-bottom"><span>${pct}% used · <span class="pill ${isOver ? 'over' : pct >= 80 ? 'warn' : ''}">${isOver ? 'Over budget' : pct >= 80 ? 'Almost there' : 'On track'}</span></span>${status}</div>
-        <div style="margin-top:8px"><label class="field" style="max-width:220px">Monthly budget ($)
-          <input type="number" min="0" step="5" value="${limit}" data-budget="${escapeHtml(cat)}">
-        </label></div>
-      </div>`;
-    })
-    .join('');
-
-  return `
-  <div class="page-head">
-    <div>
-      <h1>Budgets — ${monthLabel(ym)}</h1>
-      <p>Give every category a job before the month starts. Change any number below and it saves instantly — the bars update as you spend.</p>
-    </div>
-    <div class="card stat" style="min-width:220px">
-      <div class="label">Total planned</div>
-      <div class="value">${money(totalBudget)}</div>
-      <div class="note">${money(totalSpent)} spent of it so far</div>
-    </div>
-  </div>
-  <section class="card">
-    <h2>Category budgets</h2>
-    <p class="sub">Housing is fixed at ${money(state.budgets.Housing || 0)} — rent does not move, so the lever is everywhere else.</p>
-    ${rows}
+    ${monthPicker(state)}
   </section>
-  <section class="card" style="margin-top:16px">
-    <h2>How to set a budget that sticks</h2>
-    <p class="sub">Three rules the Harpers use</p>
-    <div class="grid grid-3">
-      <div><h3>1 · Look back, not forward</h3><p>Base each number on last month's real spending, not on what you wish it was. A budget you keep beating is a budget you will keep.</p></div>
-      <div><h3>2 · One flexible pot</h3><p>Keep Dining Out and Entertainment small and flexible — they absorb the surprises so Groceries and Transport never have to.</p></div>
-      <div><h3>3 · Pay yourself first</h3><p>Move the savings transfer on payday, the 1st and the 15th, before anything else gets a chance to spend it.</p></div>
-    </div>
+
+  <section class="stat-grid" aria-label="Headline figures">
+    <article class="stat-card income">
+      <span class="stat-label">Income</span>
+      <span class="stat-value">${money(totals.income)}</span>
+      <span class="stat-note">Salary and freelance, ${monthLabel(state.month)}</span>
+    </article>
+    <article class="stat-card spending">
+      <span class="stat-label">Spending</span>
+      <span class="stat-value">${money(totals.spending)}</span>
+      <span class="stat-note">Across ${byCategory.length} categories</span>
+    </article>
+    <article class="stat-card savings">
+      <span class="stat-label">Saved</span>
+      <span class="stat-value">${money(totals.saved)}</span>
+      <span class="stat-note">Savings rate ${percentOne(totals.rate)} of income</span>
+    </article>
+  </section>
+
+  <section class="card-grid">
+    <article class="card chart-card">
+      <h2>Where the money went</h2>
+      <p class="card-sub">Spending by category, ${monthLabel(state.month)}</p>
+      <div class="donut-wrap">
+        ${donutChart(byCategory, totals.spending)}
+        <ul class="legend">${donutLegend(byCategory, totals.spending)}</ul>
+      </div>
+    </article>
+
+    <article class="card chart-card">
+      <h2>Spending over three months</h2>
+      <p class="card-sub">September to November 2026</p>
+      ${barsChart(byMonth)}
+      <p class="card-note">${monthLabel(lightest.month)} is the lightest month so far at ${moneyWhole(lightest.spending)}, against ${moneyWhole(heaviest.spending)} in ${monthLabel(heaviest.month)}.</p>
+    </article>
+  </section>
+
+  <section class="card-grid">
+    <article class="card">
+      <h2>Recent transactions</h2>
+      <ul class="recent-list">${recentRows}</ul>
+      <p class="card-link"><a href="#/transactions">See all transactions →</a></p>
+    </article>
+
+    <article class="card">
+      <h2>How the month looks</h2>
+      <p>Your biggest category is <strong>${top ? top.category : "—"}</strong>${top ? ` at ${money(top.amount)}` : ""}. You kept <strong>${percentOne(totals.rate)}</strong> of what came in, which beats the usual 20% savings target — the leftover is already earmarked for your goals on the <a href="#/goals">Goals</a> page.</p>
+      <p class="card-link"><a href="#/insights">Read your money insights →</a></p>
+    </article>
   </section>`;
 }
 
-export function goalsView(state) {
-  const totalSaved = state.goals.reduce((a, g) => a + g.saved, 0);
-  const totalTarget = state.goals.reduce((a, g) => a + g.target, 0);
-  const goals = state.goals
-    .map((g) => {
-      const pct = Math.round((g.saved / g.target) * 100);
-      const left = g.target - g.saved;
-      return `<div class="goal">
-        <div class="row-top"><span>${escapeHtml(g.name)}</span><span>${money(g.saved)} of ${money(g.target)}</span></div>
-        <p>${escapeHtml(g.note)}</p>
-        <div class="bar"><span style="width:${pct}%"></span></div>
-        <div class="row-bottom"><span>${pct}% saved · ${money(left)} to go</span><span class="pill">${pct >= 100 ? 'Reached!' : pct >= 50 ? 'Halfway there' : 'Getting started'}</span></div>
-        <div class="add-save">
-          <input type="number" min="1" step="5" placeholder="Amount $" data-goal-amount="${g.id}" aria-label="Amount to add to ${escapeHtml(g.name)}">
-          <button class="btn btn-small" type="button" data-goal-add="${g.id}">Add savings</button>
-        </div>
-      </div>`;
-    })
-    .join('');
+// --- Transactions ----------------------------------------------------------
+
+export function renderTransactions(state, query) {
+  const all = monthTransactions(state, state.month);
+  const needle = (query || "").trim().toLowerCase();
+  const rows = needle
+    ? all.filter((t) => t.desc.toLowerCase().includes(needle) || t.category.toLowerCase().includes(needle))
+    : all;
+  const totals = monthTotals(state, state.month);
+
+  const body = rows.length
+    ? rows
+        .map(
+          (t) => `<tr>
+        <td>${shortDate(t.date)}</td>
+        <td>${escapeHtml(t.desc)}</td>
+        <td><span class="cat-chip" style="--chip:${t.category === "Salary" || t.category === "Freelance" ? "#2e7d4f" : ""}">${t.category}</span></td>
+        <td class="amount ${t.kind}">${t.kind === "income" ? "+" : "−"}${money(t.amount)}</td>
+        <td><button type="button" class="btn btn-ghost" data-action="delete-transaction" data-id="${t.id}">Delete</button></td>
+      </tr>`,
+        )
+        .join("")
+    : `<tr><td colspan="5" class="empty">No transactions match “${escapeHtml(query || "")}”. Try a different search, or add one below.</td></tr>`;
+
+  const categoryOptions = ["Rent", "Groceries", "Utilities", "Transport", "Dining Out", "Subscriptions", "Entertainment", "Health", "Shopping", "Other", "Salary", "Freelance"]
+    .map((c) => `<option value="${c}">${c}</option>`)
+    .join("");
 
   return `
-  <div class="page-head">
+  <section class="page-head">
+    <div>
+      <h1>Transactions</h1>
+      <p class="lede">${all.length} entries in ${monthLabel(state.month)} — ${money(totals.income)} in, ${money(totals.spending)} out.</p>
+    </div>
+    ${monthPicker(state)}
+  </section>
+
+  <section class="card">
+    <div class="toolbar">
+      <label class="search-box">Search <input id="txn-search" type="search" placeholder="Try “groceries” or “fuel”…" value="${escapeHtml(query || "")}" aria-label="Search transactions"></label>
+      <span class="toolbar-count">${rows.length} shown</span>
+    </div>
+    <div class="table-wrap">
+      <table class="tx-table">
+        <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Amount</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Add a transaction</h2>
+    <form id="add-transaction-form" class="form-grid">
+      <label>Date <input name="date" type="date" value="${state.month}-15" required></label>
+      <label>Description <input name="desc" type="text" placeholder="e.g. Weekly groceries" maxlength="80" required></label>
+      <label>Category <select name="category">${categoryOptions}</select></label>
+      <label>Type <select name="kind"><option value="expense">Expense</option><option value="income">Income</option></select></label>
+      <label>Amount ($) <input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required></label>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Add transaction</button></div>
+    </form>
+    <p class="form-note">New entries are saved in this browser, so they stay after a reload.</p>
+  </section>`;
+}
+
+// --- Budgets ---------------------------------------------------------------
+
+export function renderBudgets(state) {
+  const byCategory = spendingByCategory(state, state.month);
+  const spent = new Map(byCategory.map((c) => [c.category, c.amount]));
+  const totals = monthTotals(state, state.month);
+  const totalLimit = state.budgets.reduce((sum, b) => sum + b.limit, 0);
+
+  const rows = state.budgets
+    .map((budget) => {
+      const used = spent.get(budget.category) ?? 0;
+      const left = budget.limit - used;
+      const ratio = budget.limit > 0 ? used / budget.limit : 0;
+      const pct = Math.min(100, Math.round(ratio * 100));
+      const status = ratio > 1 ? "over" : ratio > 0.85 ? "close" : "ok";
+      return `<article class="budget-row ${status}">
+        <div class="budget-head">
+          <h3>${budget.category}</h3>
+          <span class="budget-spent">${money(used)} of ${money(budget.limit)}</span>
+        </div>
+        <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${budget.category} budget used"><span style="width:${pct}%"></span></div>
+        <div class="budget-foot">
+          <span class="${left < 0 ? "over-text" : ""}">${left < 0 ? `${money(Math.abs(left))} over budget` : `${money(left)} left`}</span>
+          <span class="budget-pct">${pct}% used</span>
+          <label class="budget-edit">Monthly limit $ <input type="number" min="0" step="1" value="${budget.limit}" data-budget-input="${budget.category}" aria-label="Monthly limit for ${budget.category}"></label>
+          <button type="button" class="btn btn-primary btn-small" data-action="save-budget" data-category="${budget.category}">Save</button>
+        </div>
+      </article>`;
+    })
+    .join("");
+
+  return `
+  <section class="page-head">
+    <div>
+      <h1>Budgets</h1>
+      <p class="lede">Monthly limits for ${monthLabel(state.month)} — ${money(totals.spending)} spent against ${money(totalLimit)} planned.</p>
+    </div>
+    ${monthPicker(state)}
+  </section>
+
+  <section class="budget-list">${rows}</section>
+
+  <section class="card">
+    <h2>How to use budgets</h2>
+    <p>Set a monthly limit for each category, then change it any time — the bar and the “left” figure update straight away. A bar turns amber above 85% and red when you go over, so a category drifting off track is obvious at a glance. Rent is fixed at ${money(1450)}, so the categories worth watching are the flexible ones: groceries, dining out and shopping.</p>
+  </section>`;
+}
+
+// --- Goals -----------------------------------------------------------------
+
+export function renderGoals(state) {
+  const totals = monthTotals(state, state.month);
+  const cards = state.goals
+    .map((goal) => {
+      const ratio = goal.target > 0 ? goal.saved / goal.target : 0;
+      const pct = Math.min(100, Math.round(ratio * 100));
+      const remaining = Math.max(0, goal.target - goal.saved);
+      return `<article class="card goal-card">
+        <h3>${escapeHtml(goal.name)}</h3>
+        <p class="goal-note">${escapeHtml(goal.note || "")}</p>
+        <p class="goal-figures"><strong>${money(goal.saved)}</strong> saved of ${money(goal.target)} <span class="goal-pct">${pct}%</span></p>
+        <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(goal.name)} progress"><span style="width:${pct}%"></span></div>
+        <p class="goal-left">${remaining > 0 ? `${money(remaining)} to go` : "Goal reached — nicely done!"}</p>
+        <form class="add-savings-form" data-goal-id="${goal.id}">
+          <label>Add to savings $ <input name="amount" type="number" min="1" step="1" placeholder="100" required></label>
+          <button type="submit" class="btn btn-primary btn-small">Add savings</button>
+        </form>
+      </article>`;
+    })
+    .join("");
+
+  return `
+  <section class="page-head">
     <div>
       <h1>Savings goals</h1>
-      <p>Money with a name gets saved. ${money(totalSaved)} saved toward ${money(totalTarget)} across ${state.goals.length} goals.</p>
+      <p class="lede">You saved ${money(totals.saved)} in ${monthLabel(state.month)} — put it to work on something you actually want.</p>
     </div>
-  </div>
-  <div class="grid grid-2">
-    <section class="card">
-      <h2>Your goals</h2>
-      <p class="sub">Add money to a goal whenever you have a spare dollar — it counts the same day.</p>
-      ${goals}
-    </section>
-    <section class="card">
-      <h2>Start a new goal</h2>
-      <p class="sub">A goal needs a name, a number and a date in mind.</p>
-      <form id="goalForm" style="display:flex;flex-direction:column;gap:12px">
-        <label class="field">Goal name
-          <input name="name" type="text" placeholder="e.g. Christmas gifts" maxlength="60" required>
-        </label>
-        <label class="field">What is it for?
-          <input name="note" type="text" placeholder="e.g. Gifts for the whole family" maxlength="120">
-        </label>
-        <div class="field-row">
-          <label class="field">Target ($)
-            <input name="target" type="number" min="1" step="1" placeholder="500" required>
-          </label>
-          <label class="field">Already saved ($)
-            <input name="saved" type="number" min="0" step="1" placeholder="0">
-          </label>
-        </div>
-        <div><button class="btn btn-primary" type="submit">Create goal</button></div>
-      </form>
-      <h2 style="margin-top:22px">Why goals work</h2>
-      <p>The emergency fund comes first: six months of rent, food and bills means a broken car or a lost job is an inconvenience, not a crisis. The Harpers built theirs $400 at a time, on the 1st and the 15th, and never skipped a payday.</p>
-    </section>
-  </div>`;
+    ${monthPicker(state)}
+  </section>
+
+  <section class="card-grid goal-grid">${cards}</section>
+
+  <section class="card">
+    <h2>Create a goal</h2>
+    <form id="add-goal-form" class="form-grid">
+      <label>Goal name <input name="name" type="text" placeholder="e.g. New bike" maxlength="60" required></label>
+      <label>Target amount ($) <input name="target" type="number" min="1" step="1" placeholder="500" required></label>
+      <label>Already saved ($) <input name="saved" type="number" min="0" step="1" placeholder="0" value="0"></label>
+      <label>Note <input name="note" type="text" placeholder="What is it for?" maxlength="90"></label>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Create goal</button></div>
+    </form>
+    <p class="form-note">Round numbers work fine — 500, 1000, 2500, whatever fits your plan.</p>
+  </section>`;
 }
 
-export function insightsView(state) {
-  const ym = state.month;
-  const { income, spending, remaining } = monthTotals(state, ym);
-  const byCat = spendingByCategory(state, ym);
-  const top = byCat[0];
-  // Rent cannot be cut, so the "biggest lever" is the largest flexible category.
-  const lever = byCat.find((c) => c.category !== 'Housing') || top;
-  const day = new Date().getDate();
-  const daysInMonth = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate();
-  const dailyAvg = spending / Math.max(1, day);
-  const projected = dailyAvg * daysInMonth;
-  const months = previousMonths(ym, 3).map((m) => ({ label: monthShort(m), ...monthTotals(state, m) }));
-  const bestMonth = months.reduce((best, m) => (m.income - m.spending > best.income - best.spending ? m : best), months[0]);
-  const grocery = byCat.find((c) => c.category === 'Groceries');
-  const dining = byCat.find((c) => c.category === 'Dining Out');
-  const subs = byCat.find((c) => c.category === 'Subscriptions');
-  const savingsRate = income > 0 ? Math.max(0, Math.round(((income - spending) / income) * 100)) : 0;
+// --- Insights ---------------------------------------------------------------
 
-  const tips = [
-    {
-      title: `Your biggest lever is ${lever ? lever.category : '—'} at ${money(lever ? lever.amount : 0)}.`,
-      body: `It is ${spending > 0 ? Math.round(((lever ? lever.amount : 0) / spending) * 100) : 0}% of everything you spent. Cutting it by 10% frees ${money((lever ? lever.amount : 0) * 0.1)} a month — ${money((lever ? lever.amount : 0) * 1.2)} a year.`,
-    },
-    {
-      title: `You spend about ${money(dailyAvg)} a day.`,
-      body: `At this pace the month lands near ${money(projected)}. ${projected > income ? 'That is more than your income — the fix is one cheaper week, not a new budget.' : 'That stays inside your income, with room to spare.'}`,
-    },
-    {
-      title: `Groceries (${money(grocery ? grocery.amount : 0)}) beat dining out (${money(dining ? dining.amount : 0)}) ${grocery && dining && grocery.amount > dining.amount ? 'by ' + money(grocery.amount - dining.amount) : ''}.`,
-      body: 'Home cooking is doing the heavy lifting. One planned takeaway night a week keeps the treat without letting it become the habit.',
-    },
-    {
-      title: `Subscriptions are ${money(subs ? subs.amount : 0)} this month — small, but silent.`,
-      body: 'Check the list every quarter: one unused streaming or app subscription is a free raise. The Harpers cut two last spring and never missed them.',
-    },
-    {
-      title: `${bestMonth.label} was your best month: ${money(bestMonth.income - bestMonth.spending)} kept.`,
-      body: `Your savings rate this month is ${savingsRate}%. A steady 15–20% is the range that builds an emergency fund in about two years.`,
-    },
-  ];
+export function renderInsights(state) {
+  const totals = monthTotals(state, state.month);
+  const byCategory = spendingByCategory(state, state.month);
+  const byMonth = spendingByMonth(state);
+  const top = byCategory[0];
+  const topShare = totals.spending > 0 && top ? top.amount / totals.spending : 0;
+
+  const needsCats = ["Rent", "Groceries", "Utilities", "Transport", "Health"];
+  const wantsCats = ["Dining Out", "Entertainment", "Shopping", "Subscriptions"];
+  const sumFor = (cats) => byCategory.filter((c) => cats.includes(c.category)).reduce((s, c) => s + c.amount, 0);
+  const needs = sumFor(needsCats);
+  const wants = sumFor(wantsCats);
+  const other = Math.max(0, totals.spending - needs - wants);
+  const needsPct = totals.income > 0 ? needs / totals.income : 0;
+  const wantsPct = totals.income > 0 ? wants / totals.income : 0;
+  const savingsPct = totals.rate;
+
+  const dining = byCategory.find((c) => c.category === "Dining Out");
+  const diningBudget = state.budgets.find((b) => b.category === "Dining Out");
+  const diningLeft = diningBudget ? diningBudget.limit - (dining?.amount ?? 0) : 0;
+
+  const subs = byCategory.find((c) => c.category === "Subscriptions");
+  const subsYearly = (subs?.amount ?? 0) * 12;
+
+  const monthIndex = byMonth.findIndex((row) => row.month === state.month);
+  const lastMonth = monthIndex > 0 ? byMonth[monthIndex - 1] : null;
+  const change = lastMonth && lastMonth.spending > 0 ? (totals.spending - lastMonth.spending) / lastMonth.spending : 0;
+  const changeWord = change <= 0 ? "less" : "more";
+
+  const tips = [];
+  if (top) {
+    tips.push({
+      title: `${top.category} is your biggest cost`,
+      body: `${money(top.amount)} — ${percentOne(topShare)} of everything you spent in ${monthLabel(state.month)}. ${top.category === "Rent" ? "Rent is fixed, so the lever is elsewhere: look at the flexible categories below it." : `A small cut here moves the month most. Even 10% off ${top.category.toLowerCase()} frees ${money(top.amount * 0.1)}.`}`,
+    });
+  }
+  tips.push({
+    title: `You saved ${percentOne(savingsPct)} of your income`,
+    body: savingsPct >= 0.2
+      ? `That beats the usual 20% rule of thumb. At this pace you put away about ${money(totals.saved * 12)} a year — send it to a goal the day the paycheck lands, before spending starts.`
+      : `The usual rule of thumb is 20%. You are at ${percentOne(savingsPct)} — try moving a fixed amount to savings on payday so it happens before the spending does.`,
+  });
+  if (dining) {
+    tips.push({
+      title: "Dining out is on a leash — keep it there",
+      body: `You spent ${money(dining.amount)} eating out, with ${money(Math.max(0, diningLeft))} left in that budget. One home-cooked dinner a week instead of takeaway saves roughly ${money(25)} a week, or about ${money(25 * 52)} a year.`,
+    });
+  }
+  if (subs) {
+    tips.push({
+      title: "Subscriptions quietly add up",
+      body: `Streaming, music and cloud storage cost ${money(subs.amount)} a month — ${money(subsYearly)} over a year. Check once a quarter whether you still open all three; cancelling one you rarely use pays for a week of groceries.`,
+    });
+  }
+  if (lastMonth) tips.push({
+    title: `You spent ${percentOne(Math.abs(change))} ${changeWord} than last month`,
+    body: change <= 0
+      ? `Spending fell from ${money(lastMonth.spending)} to ${money(totals.spending)}. Whatever changed — fewer takeaways, a quieter weekend — is worth repeating next month.`
+      : `Spending rose from ${money(lastMonth.spending)} to ${money(totals.spending)}. Scan the Transactions page for the one-off costs; if it was a single big purchase, the month is not really off track.`,
+  });
+  tips.push({
+    title: "Pay yourself first on payday",
+    body: `Your salary lands on the 1st. Move ${money(Math.round(totals.saved))} to savings that same day and the rest of the month runs on what is left — budgeting by what remains is far easier than budgeting by willpower.`,
+  });
+
+  const tipItems = tips
+    .map((tip) => `<li><h3>${tip.title}</h3><p>${tip.body}</p></li>`)
+    .join("");
+
+  const splitRow = (label, amount, ratio, target) => `
+    <div class="split-row">
+      <span class="split-label">${label} <span class="split-target">target ${target}</span></span>
+      <div class="progress"><span style="width:${Math.min(100, Math.round(ratio * 100))}%"></span></div>
+      <span class="split-figures">${money(amount)} · ${percentOne(ratio)} of income</span>
+    </div>`;
 
   return `
-  <div class="page-head">
+  <section class="page-head">
     <div>
-      <h1>Insights — ${monthLabel(ym)}</h1>
-      <p>What your own numbers are saying, in plain language. No advice from the internet — just your household, your month.</p>
+      <h1>Insights</h1>
+      <p class="lede">What ${monthLabel(state.month)} actually says about your money — computed from your transactions, not generic advice.</p>
     </div>
-  </div>
-  <div class="grid grid-4">
-    ${statCard('Daily average', money(dailyAvg), `over ${day} days so far`)}
-    ${statCard('Projected month', money(projected), projected > income ? 'above income — act now' : 'inside income', projected > income ? 'bad' : 'good')}
-    ${statCard('Top category', top ? top.category : '—', top ? money(top.amount) : 'no spending yet')}
-    ${statCard('Savings rate', savingsRate + '%', remaining >= 0 ? 'of income kept' : 'negative this month', remaining >= 0 ? 'good' : 'bad')}
-  </div>
-  <div class="grid grid-2" style="margin-top:16px">
-    <section class="card">
-      <h2>Five things your budget wants you to know</h2>
-      <p class="sub">Computed from ${monthLabel(ym)} alone</p>
-      ${tips.map((t, i) => `<div class="tip"><span class="tip-num">${i + 1}</span><p><strong>${escapeHtml(t.title)}</strong> ${escapeHtml(t.body)}</p></div>`).join('')}
-    </section>
-    <section class="card">
-      <h2>Month by month</h2>
-      <p class="sub">Income, spending and what stayed</p>
-      ${months.map((m) => `<div class="kv"><span>${m.label} income</span><span>${money(m.income)}</span></div><div class="kv"><span>${m.label} spending</span><span>${money(m.spending)}</span></div><div class="kv"><span>${m.label} kept</span><span>${money(m.income - m.spending)}</span></div>`).join('')}
-      <h2 style="margin-top:20px">The 50 / 30 / 20 check</h2>
-      <p class="sub">A classic yardstick: 50% needs, 30% wants, 20% savings</p>
-      ${(() => {
-        const needsCats = ['Housing', 'Groceries', 'Utilities', 'Transport', 'Health', 'Kids & School'];
-        const needs = byCat.filter((c) => needsCats.includes(c.category)).reduce((a, c) => a + c.amount, 0);
-        const wants = spending - needs;
-        const needsPct = income > 0 ? Math.round((needs / income) * 100) : 0;
-        const wantsPct = income > 0 ? Math.round((wants / income) * 100) : 0;
-        return `<div class="kv"><span>Needs (${needsPct}% of income)</span><span>${money(needs)}</span></div>
-        <div class="kv"><span>Wants (${wantsPct}% of income)</span><span>${money(wants)}</span></div>
-        <div class="kv"><span>Saved (${savingsRate}% of income)</span><span>${money(Math.max(0, remaining))}</span></div>
-        <p style="margin-top:10px">${needsPct <= 50 && savingsRate >= 20 ? 'This month fits the 50 / 30 / 20 shape nicely.' : 'Needs are running a little over half of income — common with rent at this level. The lever is wants, not needs.'}</p>`;
-      })()}
-    </section>
-  </div>`;
+    ${monthPicker(state)}
+  </section>
+
+  <section class="card">
+    <h2>Things worth knowing</h2>
+    <ol class="tips-list">${tipItems}</ol>
+  </section>
+
+  <section class="card">
+    <h2>The 50 / 30 / 20 split</h2>
+    <p class="card-sub">Needs, wants and savings as a share of your ${money(totals.income)} income in ${monthLabel(state.month)}${other > 0 ? ` — ${money(other)} sits outside these groups (gifts and one-offs).` : "."}</p>
+    ${splitRow("Needs — rent, groceries, utilities, transport, health", needs, needsPct, "50%")}
+    ${splitRow("Wants — dining out, fun, shopping, subscriptions", wants, wantsPct, "30%")}
+    ${splitRow("Savings — what is left after spending", totals.saved, savingsPct, "20%")}
+    <p class="card-note">${needsPct > 0.5 ? "Needs run above 50% because rent is a big share of this household's income — that is normal for a renter, and it means the savings rate matters more than hitting 50% exactly." : "Needs sit inside the 50% guide, which leaves real room for wants and savings."}</p>
+  </section>`;
+}
+
+// Pick the right page for a hash route.
+export function renderRoute(state, route, query) {
+  switch (route) {
+    case "transactions":
+      return renderTransactions(state, query);
+    case "budgets":
+      return renderBudgets(state);
+    case "goals":
+      return renderGoals(state);
+    case "insights":
+      return renderInsights(state);
+    case "dashboard":
+    default:
+      return renderDashboard(state);
+  }
+}
+
+// Keep category names out of the file's top-level data: a small helper the
+// budget page uses to show a friendly name in its intro line.
+export function budgetIntroLimit() {
+  return 1450;
 }

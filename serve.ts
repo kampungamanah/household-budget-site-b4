@@ -1,59 +1,47 @@
-// A tiny static server for app/ (Node 22, standard library only), for local
-// development only: `node serve.ts` serves app/ at http://localhost:8080
-// (`--port <n>` for another port). It sends the MIME types a browser needs
-// and refuses any path outside app/.
+// serve.ts — a small static file server for local development.
+// Serves app/ at its root, so http://localhost:8080 opens HomeLedger.
+// Node 22 standard library only. Usage: node serve.ts [--port 8080]
 
-import { createReadStream, statSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { extname, join, normalize, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = resolve(fileURLToPath(new URL('./app', import.meta.url)));
-const args = process.argv.slice(2);
-const portIndex = args.indexOf('--port');
-const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
-const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
+const root = join(fileURLToPath(new URL(".", import.meta.url)), "app");
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
+const portFlag = process.argv.indexOf("--port");
+const port = portFlag >= 0 ? Number(process.argv[portFlag + 1]) || 8080 : 8080;
+
+const types = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
 };
 
-createServer((request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
-  let pathname;
+const server = createServer(async (req, res) => {
   try {
-    pathname = decodeURIComponent(url.pathname);
+    const path = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname);
+    const joined = normalize(join(root, path === "/" ? "index.html" : path));
+    if (!joined.startsWith(root + sep) && joined !== root) {
+      res.writeHead(403);
+      res.end("Forbidden");
+      return;
+    }
+    const body = await readFile(joined);
+    res.writeHead(200, { "content-type": types[extname(joined)] ?? "application/octet-stream" });
+    res.end(body);
   } catch {
-    response.writeHead(400).end('bad request');
-    return;
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end("Not found");
   }
-  if (pathname === '/') pathname = '/index.html';
-  const file = resolve(join(root, normalize(pathname).replace(/^(\.\.(\/|\\|$))+/, '')));
-  if (!file.startsWith(root + sep) && file !== root) {
-    response.writeHead(403).end('forbidden');
-    return;
-  }
-  let stat;
-  try {
-    stat = statSync(file);
-  } catch {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  if (!stat.isFile()) {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  response.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-  createReadStream(file).pipe(response);
-}).listen(port, () => {
-  console.log(`HomeLedger dev server: http://localhost:${port}`);
+});
+
+server.listen(port, () => {
+  console.log(`HomeLedger is serving app/ at http://localhost:${port}`);
 });
